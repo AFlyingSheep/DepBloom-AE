@@ -1,0 +1,12 @@
+data/*
+__pycache__
+log
+img/*
+event/*
+DATA/*
+cos_data/*
+logs
+transform_events*.csv
+*.nsys-rep
+*.txt
+*.pdf

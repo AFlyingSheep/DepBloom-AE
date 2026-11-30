@@ -1,0 +1,149 @@
+--- a/scripts/pipeTrain3.py
++++ b/scripts/pipeTrain3.py
+@@ -216,6 +216,7 @@
+ parser.add_argument("--determinism-debug", action="store_true", default=False)
+ 
+ args = parser.parse_args()
++ae_figure = os.environ.get("DEPBLOOM_AE_FIGURE", "")
+ set_seed(args.seed)
+ 
+ # if os.environ['LOCAL_WORLD_SIZE'] == "2":
+@@ -328,6 +329,7 @@
+         self.critical = (self.memory_recv + self.memory_recv_post_processing + self.memory_update) * float(os.environ['LOCAL_WORLD_SIZE'])-1
+         self.other = self.sample + self.fetch + self.memory_send_join + self.memory_recv_post_processing + self.model_train + self.model_param_recv + self.model_param_step + self.model_param_send
+         file_name = "log/timeline/DATA-" + args.data + "-NNODE-" + str(args.world_size) + "-NODE-" + os.environ['LOCAL_WORLD_SIZE'] + "-LS-" + str(args.lazy_cycle) + "-timeline.csv"
++        file_name = os.environ.get("DEPBLOOM_AE_TIMELINE", file_name)
+         file_exists = os.path.isfile(file_name)
+         with open(file_name, mode='a', newline='') as file:
+             writer = csv.writer(file)
+@@ -335,7 +337,7 @@
+             if self.write_label and process_id == 0:
+                 writer.writerow([f"{args.data}-{args.gnn_type}-{args.world_size}/{args.local_world_size}-{args.critical_recv_optim}"])
+                 writer.writerow(['process_id', 'all_time', 'sample', "sample_join", 'sample_next', 'sample_sample', 'fetch', 'memory_send_join', 'memory_recv', 'memory_recv_post_processing', 'memory_update', 'model_train_prepare', 'model_train_shm', 'model_train_embedding', 
+-                                 'model_train_model', 'model_train_loss', 'model_train_backward', 'model_param_recv', 'model_param_step', 'model_param_clone', 'model_param_send', 'critical', 'other', 'join_time'])
++                                 'model_train_model', 'model_train_loss', 'model_train_backward', 'model_param_recv', 'model_param_step', 'model_param_clone', 'model_param_send', 'critical', 'other', 'join_time'] + (['refinement_seconds'] if ae_figure == '19' else []))
+                 self.write_label = False
+             dist.barrier()
+             file.flush()
+@@ -343,7 +345,7 @@
+                 if i == args.rank:
+                     writer.writerow([process_id, self.all_time, self.sample, self.sample_join, self.sample_next, self.sample_sample, self.fetch, self.memory_send_join, self.memory_recv, self.memory_recv_post_processing, self.memory_update, 
+                                     #  self.model_train, 
+-                                    self.model_train_prepare, self.model_train_shm, self.model_train_embedding, self.model_train_model, self.model_train_loss, self.model_train_backward, self.model_param_recv, self.model_param_step, self.model_param_clone, self.model_param_send, self.critical, self.other, self.rpc_wait])
++                                    self.model_train_prepare, self.model_train_shm, self.model_train_embedding, self.model_train_model, self.model_train_loss, self.model_train_backward, self.model_param_recv, self.model_param_step, self.model_param_clone, self.model_param_send, self.critical, self.other, self.rpc_wait] + ([self.refinement_seconds] if ae_figure == "19" else []))
+                 dist.barrier()
+                 file.flush()
+ timeline = TimeLine()
+@@ -360,6 +362,8 @@
+ 
+ def evaluate(dataloader, sampler, model, criterion, cache, device, groups, is_speculate=False):
+     benchmark = os.environ.get("PIPETGL_REFERENCE_METRICS") == "1"
++    if ae_figure == "15":
++        validation_bce = torch.zeros(2, dtype=torch.float64, device=device)
+     benchmark_scores = []
+     benchmark_labels = []
+     nvtx.range_push("evaluate")
+@@ -457,6 +461,10 @@
+ 
+             total_loss += criterion(pred_pos, torch.ones_like(pred_pos))
+             total_loss += criterion(pred_neg, torch.zeros_like(pred_neg))
++            if ae_figure == "15":
++                validation_bce[0] += torch.nn.functional.softplus(-pred_pos).double().sum()
++                validation_bce[0] += torch.nn.functional.softplus(pred_neg).double().sum()
++                validation_bce[1] += pred_pos.numel() + pred_neg.numel()
+             y_pred = torch.cat([pred_pos, pred_neg], dim=0).sigmoid().cpu()
+             # print("y_pred: ", check_nan_ratio(y_pred))
+             y_true = torch.cat(
+@@ -486,6 +494,10 @@
+         labels = torch.cat(benchmark_labels).bool()
+         metrics.add(scores[labels].numpy(), scores[~labels].numpy())
+         args.reference_validation = metrics.summary(0.5)
++    if ae_figure == "15":
++        dist.all_reduce(validation_bce)
++        if args.rank == 0:
++            print("AE_VALIDATION_BCE", float(validation_bce[0] / validation_bce[1]), flush=True)
+     return ap, auc_mrr
+ 
+ def main():
+@@ -619,6 +631,8 @@
+         else:
+             pre_strategy = SequentialBatchAssignStrategy()
+             overlap_strategy = SequentialBatchAssignStrategy()
++        if ae_figure == "19":
++            nvtx.range_push("AE partition construction")
+         base_sampler = SubChainReorderSampler(
+             base_sampler=SequentialSampler(train_ds),
+             batch_size=batch_size,
+@@ -641,6 +655,11 @@
+             precompute=True,
+             rank=args.local_rank,
+         )
++        if ae_figure == "19":
++            nvtx.range_pop()
++        if ae_figure == "5" and args.rank == 0:
++            from depbloom_ae.measurements import report_partition
++            report_partition(base_sampler, src_train)
+         # Precompute sub-batch node sets across all chains (global union per sub-batch)
+         # 返回的是 
+         # subbatch 0 的 unique nodes, subbatch 1 的 unique nodes, ...
+@@ -783,6 +802,7 @@
+ 
+     model = TGNN(dim_node, dim_edge, **model_config, config_args=args, num_nodes=num_nodes,
+                     memory_device=device, memory_shared=args.distributed, finetune_module=finetune_module, gnn_type=args.gnn_type)
++    model._ae_urgency = ae_figure == "7"
+     model.to(device)
+     if args.sub_chain_num > 1:
+         window_batch_counts = list(getattr(base_sampler, "window_batch_counts", []) or [])
+@@ -1253,6 +1273,7 @@
+         total_send_optim_join_time = 0
+ 
+         total_train_prepare_time = 0
++        refinement_seconds = 0.0
+         total_train_shm_time = 0
+         total_train_embedding_time = 0
+         total_train_model_time = 0
+@@ -1607,7 +1628,11 @@
+                                 model.prepare_input(b, updated_memory, overlap_nid, iteration_now=iteration_now, finetune_module=fm)
+ 
+                         if args.in_batch_finetune:
++                            if ae_figure == "19":
++                                train_events[8].record()
+                             model.finetune_module(b, iteration_now, cache.target_edge_features)
++                            if ae_figure == "19":
++                                train_events[9].record()
+                         if args.transfer_finetune:
+                             model.finetune_module.finetune_neg(b, iteration_now, cache.target_edge_features)
+                             
+@@ -1724,6 +1749,8 @@
+                         tmp_loss_time = time.perf_counter() - zy_start
+                         train_events[5].record()
+                         train_events[5].synchronize()
++                        if ae_figure == "19" and args.in_batch_finetune:
++                            refinement_seconds += train_events[8].elapsed_time(train_events[9]) / 1000.0
+                         total_train_backward_time += train_events[4].elapsed_time(train_events[5]) / 1000.
+                         total_train_backward_time_cpu += tmp_loss_time
+                         
+@@ -2053,6 +2080,7 @@
+         timeline.memory_recv_post_processing = total_mu_recv_mem_cat_time + total_mu_recv_mem_sort_time
+         timeline.memory_update = total_mu_push_msg_time + total_mu_update_time
+         timeline.model_train = total_model_train_time
++        timeline.refinement_seconds = refinement_seconds
+         timeline.model_train_prepare = total_train_prepare_time
+         timeline.model_train_shm = total_train_shm_time
+         timeline.model_train_embedding = total_train_embedding_time
+--- a/modules/tgnn.py
++++ b/modules/tgnn.py
+@@ -883,7 +883,12 @@
+ 
+         t2 = time.time()
+ 
+-        updated_memory = self.memory_updater(mem, mail, mem_ts, mail_ts)
++        if getattr(self, "_ae_urgency", False) and iteration_now is not None:
++            from depbloom_ae.measurements import profile_urgency
++            updated_memory = profile_urgency(self.memory_updater, all_nodes_unique, send_msg,
++                                             mem, mail, mem_ts, mail_ts)
++        else:
++            updated_memory = self.memory_updater(mem, mail, mem_ts, mail_ts)
+         # logging.info(f"Iter[{iteration_now}] Rank[{rank}], input param: {mem.sum(), mail.sum(), mem_ts.sum(), mail_ts.sum()}, param sum {sum(p.sum() for p in self.memory_updater.parameters())}")
+ 
+         # logging.info(f"Iter[{iteration_now}] Rank[{rank}], updated_memory sum: {updated_memory.sum()}")

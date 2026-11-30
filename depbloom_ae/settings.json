@@ -1,0 +1,17 @@
+{
+  "epochs": {"WIKI": 100, "REDDIT": 100, "WIKI_TALK": 50, "GDELT": 3},
+  "batch_sizes": {"dist1": 600, "dist2": 600, "pipe": 600, "dep": 2400, "ablation": 1600},
+  "fig12_depbloom_batch": {
+    "RTX4090": {"WIKI": 1200, "REDDIT": 1800, "WIKI_TALK": 2400, "GDELT": 2400},
+    "A100": {"WIKI": 1800, "REDDIT": 2000, "WIKI_TALK": 2400, "GDELT": 2400}
+  },
+  "fig5_batch": 250,
+  "fig18_model": "TGN",
+  "fig18_bound_batch": 1000,
+  "train_events": {"REDDIT": 470713, "WIKI_TALK": 5234951},
+  "baseline_root": "../PipeTGL-base-cascade-dtdg-20260921",
+  "extended_root": "../PipeTGL-chain-rebuttalDE-20260831-v2",
+  "pres_env": "/staff/zhaoyang/anaconda3/envs/disttgl",
+  "prism_env": "/staff/zhaoyang/anaconda3/envs/py313_torch210_cu128",
+  "master_port": 29587
+}

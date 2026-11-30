@@ -1,0 +1,76 @@
+import os
+import subprocess
+from itertools import product
+import time
+
+model_types = ['TGN']
+critical_recv_optim_list = [True]
+# sync_round_list = [4, 8, 16, 32, 64]
+# sync_round_list = [16, 32]
+sub_chain_window_threshold_list = [4800, 9600, 19200, 38400]
+sub_chain_num_list = [2]
+# card_nums = [4, 8]
+card_nums = [4]
+datas = ["REDDIT", "WIKI_TALK"]
+# datas = ["REDDIT"]
+
+# batch_sizes = [600, 1600, 2400, 3200]
+batch_sizes = [1200]
+# batch_sizes = [2400]
+# batch_sizes = [1200]
+
+# epochs = "40"
+log_dir = "./logs"
+
+for data, critical_recv_optim, gnn_type, sub_chain_window_threshold, sub_chain_num, card_num, batch_size in product(
+    datas,
+    critical_recv_optim_list,
+    model_types,
+    sub_chain_window_threshold_list,
+    sub_chain_num_list,
+    card_nums,
+    batch_sizes
+):
+    
+    if data == "WIKI_TALK":
+        epochs = "20"
+    elif data == "GDELT":
+        epochs = "3"
+        if batch_size > 2400:
+            continue
+    else:
+        epochs = "30"
+
+    # 日志文件名格式：data-gnntype-card_num-critical_recv_optim.log
+    log_name = f"threshold/{data}-{gnn_type}-{card_num}-{critical_recv_optim}-th{sub_chain_window_threshold}-{sub_chain_num}-ft4-bs{batch_size}.log"
+    log_path = os.path.join(log_dir, log_name)
+
+    if os.path.exists(log_path):
+        print(f"Skip: log already exists -> {log_path}")
+        continue
+
+    cmd = [
+        "./scripts/run_single_mechine.sh",
+        epochs,
+        data,
+        str(card_num),
+        "--gnn-type", gnn_type,
+        "--sub-chain-num", str(sub_chain_num),
+        "--sub-chain-window-threshold", str(sub_chain_window_threshold),
+        "--batch-size", str(batch_size),
+        "--log-name", log_name,
+        "--transfer-finetune",
+    ]
+
+    env = os.environ.copy()
+    env["PYTHON_GIL"] = "0"
+
+    print("Running:", " ".join(["PYTHON_GIL=0"] + cmd))
+    # 加入判断，如果程序没有正常结束（即返回码不为0），则再次运行
+    while True:
+        try:
+            subprocess.run(cmd, env=env, check=True)
+            break  # 程序正常结束，跳出循环
+        except subprocess.CalledProcessError as e:
+            # print(f"Command failed with return code {e.returncode}. Retrying...")
+            time.sleep(1)
